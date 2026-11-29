@@ -52,6 +52,16 @@ export class CategoryService {
         };
   }
 
+  async loadOptions(organizationId) {
+    const options = await this.categoryRepository
+      .createQueryBuilder('categories')
+      .where('categories.organizationId = :organizationId', { organizationId })
+      .select(['categories.id AS value', 'categories.label AS label'])
+      .getRawMany();
+
+    return options;
+  }
+
   async getProductById(id: number): Promise<Category> {
     return await this.categoryRepository.findOne({ where: { id } });
   }

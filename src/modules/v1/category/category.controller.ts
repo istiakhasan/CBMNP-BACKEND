@@ -65,6 +65,20 @@ export class CategoryController {
   }
   
 
+  @Get('/options')
+  async categoryOptions(@Req() req: Request) {
+    return catchAsync(async (): Promise<IResponse<{ label: string; value: string }[]>> => {
+      const organizationId = req.headers['x-organization-id'];
+      const result = await this.categoryService.loadOptions(organizationId);
+      return {
+        success: true,
+        statusCode: HttpStatus.OK,
+        message: 'Category options retrieved successfully',
+        data: result,
+      };
+    });
+  }
+
   @Get(':id')
   async getProductById(@Param('id') id: number): Promise<Category> {
     return await this.categoryService.getProductById(id);

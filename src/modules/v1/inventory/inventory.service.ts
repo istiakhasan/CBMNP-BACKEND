@@ -220,6 +220,7 @@ export class InventoryService {
     const end = new Date(`${endDate}T00:00:00.000Z`);
     end.setUTCDate(end.getUTCDate() + 1);
     const warehouseId = query.warehouseId || null;
+    const categoryId = query.categoryId || null;
     const search = query.searchTerm?.trim();
 
     const qb = this.productRepository
@@ -256,6 +257,10 @@ export class InventoryService {
       qb.andWhere('(product.name ILIKE :search OR product.sku ILIKE :search)', {
         search: `%${search}%`,
       });
+    }
+
+    if (categoryId) {
+      qb.andWhere('category.id = :categoryId', { categoryId });
     }
 
     const rows = await qb.getRawMany();
