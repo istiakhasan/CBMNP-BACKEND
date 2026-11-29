@@ -79,7 +79,7 @@ export class ProductService {
     if (filterOptions?.searchTerm) {
       const searchTerm = `%${filterOptions.searchTerm.toLowerCase()}%`;
       queryBuilder.andWhere(
-        '(LOWER(product.name) LIKE :searchTerm OR CAST(product.id AS text) LIKE :searchTerm)',
+        '(LOWER(product.name) LIKE :searchTerm OR LOWER(COALESCE(product.sku, \'\')) LIKE :searchTerm OR CAST(product.id AS text) LIKE :searchTerm)',
         { searchTerm },
       );
     }
