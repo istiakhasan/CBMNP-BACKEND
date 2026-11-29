@@ -6,6 +6,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Inventory } from './entities/inventory.entity';
 import { InventoryItem } from './entities/inventoryitem.entity';
 import { ShopifyInventorySyncService } from '../shopify/shopify-inventory-sync.service';
+import { Transaction } from '../transaction/entities/transaction.entity';
 
 @Injectable()
 export class InventoryService {
@@ -204,6 +205,79 @@ export class InventoryService {
     } finally {
       await queryRunner.release();
     }
+  }
+
+  /**
+   * Reconstructs a product's balance from the immutable stock-movement ledger.
+   * Opening is the balance immediately before the selected calendar date and
+   * closing is the balance at the end of that date.
+   */
+  async getHistoricalStock(organizationId: string, query: any = {}) {
+    const date = query.startDate || query.date || new Date().toISOString().slice(0, 10);
+    const endDate = query.endDate || date;
+    const start = new Date(`${date}T00:00:00.000Z`);
+    if (Number.isNaN(start.getTime())) throw new Error('Invalid report date');
+    const end = new Date(`${endDate}T00:00:00.000Z`);
+    end.setUTCDate(end.getUTCDate() + 1);
+    const warehouseId = query.warehouseId || null;
+    const search = query.searchTerm?.trim();
+
+    const qb = this.productRepository
+      .createQueryBuilder('product')
+      .innerJoin(
+        Transaction,
+        'tx',
+        'tx.productId = product.id AND tx.organizationId = :organizationId AND tx.transactionDate < :end'
+          + (warehouseId ? ' AND tx.locationId = :warehouseId' : ''),
+        { organizationId, end, ...(warehouseId ? { warehouseId } : {}) },
+      )
+      .where('product.organizationId = :organizationId', { organizationId })
+      .leftJoin('product.category', 'category')
+      .select('product.id', 'productId')
+      .addSelect('product.name', 'productName')
+      .addSelect('product.sku', 'sku')
+      .addSelect('category.label', 'category')
+      .addSelect('product.purchasePrice', 'unitCost')
+      .addSelect('product.salePrice', 'unitSalePrice')
+      .addSelect("COALESCE(SUM(CASE WHEN tx.transactionDate < :start AND tx.type = 'IN' THEN tx.quantity WHEN tx.transactionDate < :start AND tx.type = 'OUT' THEN -tx.quantity ELSE 0 END), 0)", 'openingStock')
+      .addSelect("COALESCE(SUM(CASE WHEN tx.transactionDate >= :start AND tx.type = 'IN' THEN tx.quantity ELSE 0 END), 0)", 'stockIn')
+      .addSelect("COALESCE(SUM(CASE WHEN tx.transactionDate >= :start AND tx.type = 'OUT' THEN tx.quantity ELSE 0 END), 0)", 'stockOut')
+      .addSelect("COALESCE(SUM(CASE WHEN tx.transactionDate >= :start AND tx.type = 'OUT' AND tx.referenceType IN ('ORDER_DISPATCH', 'DIRECT_DELIVERY') THEN tx.quantity ELSE 0 END), 0)", 'soldQuantity')
+      .setParameter('start', start)
+      .groupBy('product.id')
+      .addGroupBy('product.name')
+      .addGroupBy('product.sku')
+      .addGroupBy('category.label')
+      .addGroupBy('product.purchasePrice')
+      .addGroupBy('product.salePrice')
+      .orderBy('product.name', 'ASC');
+
+    if (search) {
+      qb.andWhere('(product.name ILIKE :search OR product.sku ILIKE :search)', {
+        search: `%${search}%`,
+      });
+    }
+
+    const rows = await qb.getRawMany();
+    return rows.map((row: any) => {
+      const openingStock = Number(row.openingStock || 0);
+      const stockIn = Number(row.stockIn || 0);
+      const stockOut = Number(row.stockOut || 0);
+      const soldQuantity = Number(row.soldQuantity || 0);
+      return {
+        productId: row.productId,
+        productName: row.productName,
+        sku: row.sku,
+        category: row.category || 'Uncategorized',
+        unitCost: Number(row.unitCost || 0),
+        openingStock,
+        stockIn,
+        stockOut,
+        soldQuantity,
+        salesAmount: soldQuantity * Number(row.unitSalePrice || 0),
+        closingStock: openingStock + stockIn - stockOut,
+      };
+    });
   }
 
   /**

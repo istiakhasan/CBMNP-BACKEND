@@ -65,6 +65,16 @@ async loadAllInventory(
           };
         });
   }
+  @Get('/historical-stock')
+  historicalStock(@Req() req: Request, @Query() query: any) {
+    const organizationId = req.headers['x-organization-id'] as string;
+    return catchAsync(async () => ({
+      success: true,
+      message: 'Historical stock report retrieved successfully',
+      statusCode: HttpStatus.OK,
+      data: await this.inventoryService.getHistoricalStock(organizationId, query),
+    }));
+  }
   @Get('/:productId')
   loadStockByProductId(@Param('productId') productId:string) {
        return catchAsync(async ():Promise<IResponse<Inventory>> => {
