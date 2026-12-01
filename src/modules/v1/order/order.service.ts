@@ -903,13 +903,17 @@ export class OrderService {
     }
 
     // filter by products
-    if (filterOptions?.productId) {
+    // `orders.products` is already joined as `products` above when includeProducts
+    // is set; joining it again under the alias `product` would collide with the
+    // `product` alias used for `products.product` and break the generated SQL.
+    const productsAlias = includeProducts ? 'products' : 'product';
+    if (filterOptions?.productId && !includeProducts) {
       queryBuilder.leftJoin('orders.products', 'product');
     }
     let productIds = filterOptions?.productId;
     if (productIds) {
       productIds = Array.isArray(productIds) ? productIds : [productIds];
-      queryBuilder.andWhere('product.productId IN (:...productIds)', {
+      queryBuilder.andWhere(`${productsAlias}.productId IN (:...productIds)`, {
         productIds,
       });
     }
