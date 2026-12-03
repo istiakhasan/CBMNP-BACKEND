@@ -755,34 +755,40 @@ export class GarmentsService {
 
         if (existing) {
           keptIds.add(existing.id);
-          itemsToSave.push({
-            id: existing.id,
-            po,
-            itemCategory: incoming.itemCategory ?? existing.itemCategory,
-            itemName: incoming.itemName ?? existing.itemName,
-            itemDetails: incoming.itemDetails ?? incoming.specification ?? existing.itemDetails,
-            itemColor: incoming.itemColor ?? existing.itemColor,
-            unit: incoming.unit ?? existing.unit,
-            qty,
-            unitCost,
-            totalCost,
-            // Receiving is only ever changed via receivePoItems; never trust
-            // the client's value here so received history can't be erased.
-            receivedQty: alreadyReceived,
-          });
+          itemsToSave.push(
+            this.poItemRepo.create({
+              id: existing.id,
+              po,
+              poId: id,
+              itemCategory: incoming.itemCategory ?? existing.itemCategory,
+              itemName: incoming.itemName ?? existing.itemName,
+              itemDetails: incoming.itemDetails ?? incoming.specification ?? existing.itemDetails,
+              itemColor: incoming.itemColor ?? existing.itemColor,
+              unit: incoming.unit ?? existing.unit,
+              qty,
+              unitCost,
+              totalCost,
+              // Receiving is only ever changed via receivePoItems; never trust
+              // the client's value here so received history can't be erased.
+              receivedQty: alreadyReceived,
+            }),
+          );
         } else {
-          itemsToSave.push({
-            po,
-            itemCategory: incoming.itemCategory || 'fabric',
-            itemName: incoming.itemName,
-            itemDetails: incoming.itemDetails || incoming.specification || null,
-            itemColor: incoming.itemColor || null,
-            unit: incoming.unit || 'Yds',
-            qty,
-            unitCost,
-            totalCost,
-            receivedQty: 0,
-          });
+          itemsToSave.push(
+            this.poItemRepo.create({
+              po,
+              poId: id,
+              itemCategory: incoming.itemCategory || 'fabric',
+              itemName: incoming.itemName,
+              itemDetails: incoming.itemDetails || incoming.specification || null,
+              itemColor: incoming.itemColor || null,
+              unit: incoming.unit || 'Yds',
+              qty,
+              unitCost,
+              totalCost,
+              receivedQty: 0,
+            }),
+          );
         }
       }
 
