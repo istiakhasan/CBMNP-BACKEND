@@ -744,7 +744,11 @@ export class GarmentsService {
       const existingById = new Map(originalItems.map((item) => [item.id, item]));
       const keptIds = new Set<string>();
       let subtotal = 0;
-      const itemsToSave: Partial<GarmentsPOItem>[] = [];
+      // Plain update()/insert() calls below only ever touch the poId column
+      // via an explicit scalar value — never a `po` relation object — so
+      // there is no relation-resolution path that can leave it unset.
+      const itemsToUpdate: (Partial<GarmentsPOItem> & { id: string })[] = [];
+      const itemsToInsert: Partial<GarmentsPOItem>[] = [];
 
       for (const incoming of items) {
         const existing = incoming.id ? existingById.get(incoming.id) : undefined;
@@ -763,57 +767,55 @@ export class GarmentsService {
 
         if (existing) {
           keptIds.add(existing.id);
-          itemsToSave.push(
-            this.poItemRepo.create({
-              id: existing.id,
-              po,
-              poId: id,
-              itemCategory: incoming.itemCategory ?? existing.itemCategory,
-              itemName: incoming.itemName ?? existing.itemName,
-              itemDetails: incoming.itemDetails ?? incoming.specification ?? existing.itemDetails,
-              itemColor: incoming.itemColor ?? existing.itemColor,
-              unit: incoming.unit ?? existing.unit,
-              qty,
-              unitCost,
-              totalCost,
-              // Receiving is only ever changed via receivePoItems; never trust
-              // the client's value here so received history can't be erased.
-              receivedQty: alreadyReceived,
-            }),
-          );
+          itemsToUpdate.push({
+            id: existing.id,
+            itemCategory: incoming.itemCategory ?? existing.itemCategory,
+            itemName: incoming.itemName ?? existing.itemName,
+            itemDetails: incoming.itemDetails ?? incoming.specification ?? existing.itemDetails,
+            itemColor: incoming.itemColor ?? existing.itemColor,
+            unit: incoming.unit ?? existing.unit,
+            qty,
+            unitCost,
+            totalCost,
+            // Receiving is only ever changed via receivePoItems; never trust
+            // the client's value here so received history can't be erased.
+            receivedQty: alreadyReceived,
+          });
         } else {
-          itemsToSave.push(
-            this.poItemRepo.create({
-              po,
-              poId: id,
-              itemCategory: incoming.itemCategory || 'fabric',
-              itemName: incoming.itemName,
-              itemDetails: incoming.itemDetails || incoming.specification || null,
-              itemColor: incoming.itemColor || null,
-              unit: incoming.unit || 'Yds',
-              qty,
-              unitCost,
-              totalCost,
-              receivedQty: 0,
-            }),
-          );
+          itemsToInsert.push({
+            poId: id,
+            itemCategory: incoming.itemCategory || 'fabric',
+            itemName: incoming.itemName,
+            itemDetails: incoming.itemDetails || incoming.specification || null,
+            itemColor: incoming.itemColor || null,
+            unit: incoming.unit || 'Yds',
+            qty,
+            unitCost,
+            totalCost,
+            receivedQty: 0,
+          });
         }
       }
 
       // Items the client dropped from the payload: only delete the ones
       // nothing has been received against yet. Anything with receiving
-      // history is kept so lot/inventory traceability isn't lost.
+      // history is kept untouched so lot/inventory traceability isn't lost.
       for (const existing of originalItems) {
         if (keptIds.has(existing.id)) continue;
         if (Number(existing.receivedQty || 0) > 0) {
-          itemsToSave.push(existing);
           subtotal += Number(existing.totalCost || 0);
         } else {
           await this.poItemRepo.delete({ id: existing.id });
         }
       }
 
-      await this.poItemRepo.save(itemsToSave as GarmentsPOItem[]);
+      for (const { id: itemId, ...fields } of itemsToUpdate) {
+        await this.poItemRepo.update({ id: itemId }, fields);
+      }
+
+      if (itemsToInsert.length > 0) {
+        await this.poItemRepo.insert(itemsToInsert);
+      }
 
       const taxRatePercent = Number(dto.taxRatePercent ?? po.taxRatePercent ?? 0);
       const shippingCost = Number(dto.shippingCost ?? po.shippingCost ?? 0);
