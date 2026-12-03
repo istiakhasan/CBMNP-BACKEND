@@ -10,6 +10,7 @@ import {
   Index,
 } from 'typeorm';
 import { GarmentsBuyerOrder } from './garmentsBuyerOrder.entity';
+import { GarmentsBOM } from './garmentsBom.entity';
 import { GarmentsPOItem } from './garmentsPoItem.entity';
 import { GarmentsInventoryLot } from './garmentsInventoryLot.entity';
 
@@ -28,6 +29,13 @@ export class GarmentsPO {
   @ManyToOne(() => GarmentsBuyerOrder, (order) => order.pos, { onDelete: 'SET NULL' })
   @JoinColumn({ name: 'orderId' })
   order: GarmentsBuyerOrder;
+
+  @Column({ nullable: true })
+  bomId: string;
+
+  @ManyToOne(() => GarmentsBOM, { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'bomId' })
+  bom: GarmentsBOM;
 
   @Column({ type: 'date', nullable: true })
   poDate: string;

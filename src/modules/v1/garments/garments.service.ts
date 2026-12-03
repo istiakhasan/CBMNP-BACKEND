@@ -354,6 +354,21 @@ export class GarmentsService {
 
   async deleteOrder(id: string) {
     const order = await this.getOrderById(id);
+
+    const bomCount = await this.bomRepo.count({ where: { orderId: id } });
+    if (bomCount > 0) {
+      throw new BadRequestException(
+        `Cannot delete this order: ${bomCount} BOM(s) are linked to it. Delete those BOMs first.`,
+      );
+    }
+
+    const poCount = await this.poRepo.count({ where: { orderId: id } });
+    if (poCount > 0) {
+      throw new BadRequestException(
+        `Cannot delete this order: ${poCount} Purchase Order(s) are linked to it. Delete those POs first.`,
+      );
+    }
+
     await this.orderRepo.remove(order);
     return { success: true, message: 'Order deleted successfully' };
   }
@@ -434,15 +449,55 @@ export class GarmentsService {
     return bom;
   }
 
+  // Approving a BOM books its item quantities against GarmentsInventory.
+  // Any later edit/delete that changes those quantities must reconcile that
+  // booking by the same delta, otherwise bookingQty drifts from reality.
+  private async adjustInventoryBookingQty(
+    itemName: string,
+    itemCategory: string,
+    organizationId: string,
+    deltaQty: number,
+  ) {
+    if (!deltaQty) return;
+    let inv = await this.inventoryRepo.findOne({ where: { itemName, itemCategory } });
+    if (!inv) {
+      if (deltaQty <= 0) return;
+      const itemCode = await this.generateInventoryItemCode(itemCategory);
+      inv = this.inventoryRepo.create({
+        itemName,
+        itemCategory,
+        itemCode,
+        unit: 'Yds',
+        bookingQty: deltaQty,
+        receiveQty: 0,
+        issueQty: 0,
+        stock: 0,
+        unitPrice: 0,
+        organizationId,
+      });
+    } else {
+      inv.bookingQty = Math.max(0, Number(inv.bookingQty || 0) + deltaQty);
+    }
+    await this.inventoryRepo.save(inv);
+  }
+
   async updateBom(id: string, dto: any) {
     const bom = await this.getBomById(id);
-    if (bom.status === 'approved') {
-      throw new BadRequestException(
-        'Approved BOM is locked. Create a revised draft BOM to change its quantity or materials.',
-      );
-    }
     const { items, orderQuantity, ...rest } = dto;
     const targetOrderQty = orderQuantity !== undefined ? Number(orderQuantity) : bom.orderQuantity;
+    const changingItems = Array.isArray(items);
+    const changingQty = orderQuantity !== undefined && Number(orderQuantity) !== Number(bom.orderQuantity);
+
+    if (bom.status === 'approved' && (changingItems || changingQty)) {
+      const materialMovementCount = await this.issueRepo.count({ where: { bomId: id } });
+      if (materialMovementCount > 0) {
+        throw new BadRequestException(
+          'Cannot change quantity or materials on this approved BOM: material has already been issued or returned against it. Reverse the material movement first, or create a revised BOM.',
+        );
+      }
+    }
+
+    const previousItems = changingItems ? [...(bom.items || [])] : [];
 
     Object.assign(bom, rest, { orderQuantity: targetOrderQty });
     await this.bomRepo.save(bom);
@@ -472,6 +527,25 @@ export class GarmentsService {
         } as Partial<GarmentsBOMItem>);
       });
       await this.bomItemRepo.save(newItems as GarmentsBOMItem[]);
+
+      if (bom.status === 'approved') {
+        for (const oldItem of previousItems) {
+          await this.adjustInventoryBookingQty(
+            oldItem.itemName,
+            oldItem.itemCategory,
+            bom.organizationId,
+            -Number(oldItem.totalQty || 0),
+          );
+        }
+        for (const newItem of newItems as GarmentsBOMItem[]) {
+          await this.adjustInventoryBookingQty(
+            newItem.itemName,
+            newItem.itemCategory,
+            bom.organizationId,
+            Number(newItem.totalQty || 0),
+          );
+        }
+      }
     }
 
     return await this.getBomById(id);
@@ -513,6 +587,32 @@ export class GarmentsService {
 
   async deleteBom(id: string) {
     const bom = await this.getBomById(id);
+
+    const materialMovementCount = await this.issueRepo.count({ where: { bomId: id } });
+    if (materialMovementCount > 0) {
+      throw new BadRequestException(
+        'Cannot delete this BOM: material has already been issued or returned against it.',
+      );
+    }
+
+    const poCount = await this.poRepo.count({ where: { bomId: id } });
+    if (poCount > 0) {
+      throw new BadRequestException(
+        `Cannot delete this BOM: ${poCount} Purchase Order(s) are linked to it. Delete those POs first.`,
+      );
+    }
+
+    if (bom.status === 'approved') {
+      for (const item of bom.items || []) {
+        await this.adjustInventoryBookingQty(
+          item.itemName,
+          item.itemCategory,
+          bom.organizationId,
+          -Number(item.totalQty || 0),
+        );
+      }
+    }
+
     await this.bomRepo.remove(bom);
     return { success: true, message: 'BOM deleted successfully' };
   }
@@ -605,7 +705,7 @@ export class GarmentsService {
       skip,
       take: limit,
       order: { [sortBy || 'createdAt']: sortOrder || 'DESC' },
-      relations: ['order', 'items', 'lots'],
+      relations: ['order', 'bom', 'items', 'lots'],
     });
 
     return { data, total, page, limit };
@@ -614,7 +714,7 @@ export class GarmentsService {
   async getAllPosList(organizationId: string) {
     return await this.poRepo.find({
       where: organizationId ? { organizationId } : {},
-      relations: ['order', 'items'],
+      relations: ['order', 'bom', 'items'],
       order: { createdAt: 'DESC' },
     });
   }
@@ -622,7 +722,7 @@ export class GarmentsService {
   async getPoById(id: string) {
     const po = await this.poRepo.findOne({
       where: { id },
-      relations: ['order', 'items', 'lots'],
+      relations: ['order', 'bom', 'items', 'lots'],
     });
     if (!po) throw new NotFoundException('Garments PO not found');
     return po;
@@ -633,23 +733,73 @@ export class GarmentsService {
     const items = Array.isArray(dto.items) ? this.removeDuplicatePoItems(dto.items) : dto.items;
 
     if (Array.isArray(items)) {
-      await this.poItemRepo.delete({ poId: id });
+      const existingById = new Map((po.items || []).map((item) => [item.id, item]));
+      const keptIds = new Set<string>();
       let subtotal = 0;
-      const createdItems = items.map((item: any) => {
-        const qty = Number(item.qty || 0);
-        const unitCost = Number(item.unitCost || 0);
+      const itemsToSave: Partial<GarmentsPOItem>[] = [];
+
+      for (const incoming of items) {
+        const existing = incoming.id ? existingById.get(incoming.id) : undefined;
+        const alreadyReceived = Number(existing?.receivedQty || 0);
+        const qty = Number(incoming.qty ?? incoming.quantity ?? 0);
+
+        if (existing && qty < alreadyReceived) {
+          throw new BadRequestException(
+            `Order qty for "${existing.itemName}" cannot be less than the ${alreadyReceived} already received against this PO.`,
+          );
+        }
+
+        const unitCost = Number(incoming.unitCost ?? incoming.unitPrice ?? incoming.price ?? 0);
         const totalCost = qty * unitCost;
         subtotal += totalCost;
-        return this.poItemRepo.create({
-          po,
-          ...item,
-          qty,
-          unitCost,
-          totalCost,
-          receivedQty: Number(item.receivedQty || 0),
-        } as Partial<GarmentsPOItem>);
-      });
-      await this.poItemRepo.save(createdItems as GarmentsPOItem[]);
+
+        if (existing) {
+          keptIds.add(existing.id);
+          itemsToSave.push({
+            id: existing.id,
+            po,
+            itemCategory: incoming.itemCategory ?? existing.itemCategory,
+            itemName: incoming.itemName ?? existing.itemName,
+            itemDetails: incoming.itemDetails ?? incoming.specification ?? existing.itemDetails,
+            itemColor: incoming.itemColor ?? existing.itemColor,
+            unit: incoming.unit ?? existing.unit,
+            qty,
+            unitCost,
+            totalCost,
+            // Receiving is only ever changed via receivePoItems; never trust
+            // the client's value here so received history can't be erased.
+            receivedQty: alreadyReceived,
+          });
+        } else {
+          itemsToSave.push({
+            po,
+            itemCategory: incoming.itemCategory || 'fabric',
+            itemName: incoming.itemName,
+            itemDetails: incoming.itemDetails || incoming.specification || null,
+            itemColor: incoming.itemColor || null,
+            unit: incoming.unit || 'Yds',
+            qty,
+            unitCost,
+            totalCost,
+            receivedQty: 0,
+          });
+        }
+      }
+
+      // Items the client dropped from the payload: only delete the ones
+      // nothing has been received against yet. Anything with receiving
+      // history is kept so lot/inventory traceability isn't lost.
+      for (const existing of po.items || []) {
+        if (keptIds.has(existing.id)) continue;
+        if (Number(existing.receivedQty || 0) > 0) {
+          itemsToSave.push(existing);
+          subtotal += Number(existing.totalCost || 0);
+        } else {
+          await this.poItemRepo.delete({ id: existing.id });
+        }
+      }
+
+      await this.poItemRepo.save(itemsToSave as GarmentsPOItem[]);
 
       const taxRatePercent = Number(dto.taxRatePercent ?? po.taxRatePercent ?? 0);
       const shippingCost = Number(dto.shippingCost ?? po.shippingCost ?? 0);
@@ -711,6 +861,14 @@ export class GarmentsService {
 
   async deletePo(id: string) {
     const po = await this.getPoById(id);
+
+    const receivedItem = (po.items || []).find((item) => Number(item.receivedQty || 0) > 0);
+    if (receivedItem) {
+      throw new BadRequestException(
+        'Cannot delete this PO: goods have already been received against it. The received stock and lot history must stay traceable to this PO.',
+      );
+    }
+
     await this.poRepo.remove(po);
     return { success: true, message: 'PO deleted successfully' };
   }
