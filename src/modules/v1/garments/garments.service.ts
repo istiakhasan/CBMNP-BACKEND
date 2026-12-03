@@ -730,10 +730,18 @@ export class GarmentsService {
 
   async updatePo(id: string, dto: any) {
     const po = await this.getPoById(id);
+    const originalItems = po.items || [];
+    // Items are managed explicitly via poItemRepo below. GarmentsPO.items has
+    // { cascade: true }, so leaving this stale, already-loaded array attached
+    // and then calling poRepo.save(po) later would make TypeORM cascade-write
+    // these old in-memory copies again (wrong data, and in some cases a fresh
+    // insert attempt with poId unresolved). Detach it so only our explicit
+    // poItemRepo calls below ever touch item rows.
+    po.items = [];
     const items = Array.isArray(dto.items) ? this.removeDuplicatePoItems(dto.items) : dto.items;
 
     if (Array.isArray(items)) {
-      const existingById = new Map((po.items || []).map((item) => [item.id, item]));
+      const existingById = new Map(originalItems.map((item) => [item.id, item]));
       const keptIds = new Set<string>();
       let subtotal = 0;
       const itemsToSave: Partial<GarmentsPOItem>[] = [];
@@ -795,7 +803,7 @@ export class GarmentsService {
       // Items the client dropped from the payload: only delete the ones
       // nothing has been received against yet. Anything with receiving
       // history is kept so lot/inventory traceability isn't lost.
-      for (const existing of po.items || []) {
+      for (const existing of originalItems) {
         if (keptIds.has(existing.id)) continue;
         if (Number(existing.receivedQty || 0) > 0) {
           itemsToSave.push(existing);
