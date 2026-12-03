@@ -731,13 +731,6 @@ export class GarmentsService {
   async updatePo(id: string, dto: any) {
     const po = await this.getPoById(id);
     const originalItems = po.items || [];
-    // Items are managed explicitly via poItemRepo below. GarmentsPO.items has
-    // { cascade: true }, so leaving this stale, already-loaded array attached
-    // and then calling poRepo.save(po) later would make TypeORM cascade-write
-    // these old in-memory copies again (wrong data, and in some cases a fresh
-    // insert attempt with poId unresolved). Detach it so only our explicit
-    // poItemRepo calls below ever touch item rows.
-    po.items = [];
     const items = Array.isArray(dto.items) ? this.removeDuplicatePoItems(dto.items) : dto.items;
 
     if (Array.isArray(items)) {
@@ -826,8 +819,11 @@ export class GarmentsService {
     }
 
     delete dto.items;
-    Object.assign(po, dto);
-    await this.poRepo.save(po);
+    // A plain column update — never poRepo.save(po) here. GarmentsPO.items has
+    // { cascade: true }, and save() cascades over whatever is in po.items at
+    // call time no matter what it's reset to; update() never touches relations
+    // at all, which is the only way to guarantee this can't re-touch po_items.
+    await this.poRepo.update(id, dto);
     return await this.getPoById(id);
   }
 
