@@ -823,7 +823,14 @@ export class GarmentsService {
     // { cascade: true }, and save() cascades over whatever is in po.items at
     // call time no matter what it's reset to; update() never touches relations
     // at all, which is the only way to guarantee this can't re-touch po_items.
-    await this.poRepo.update(id, dto);
+    // update() also throws on any key that isn't a real column (unlike
+    // save()/create(), which silently drop them), so only forward known ones.
+    const validColumns = new Set(this.poRepo.metadata.columns.map((c) => c.propertyName));
+    const updateFields: Record<string, any> = {};
+    for (const key of Object.keys(dto)) {
+      if (validColumns.has(key)) updateFields[key] = dto[key];
+    }
+    await this.poRepo.update(id, updateFields);
     return await this.getPoById(id);
   }
 

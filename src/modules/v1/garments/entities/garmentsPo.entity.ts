@@ -64,6 +64,9 @@ export class GarmentsPO {
   @Column({ type: 'date', nullable: true })
   deliveryDate: string;
 
+  @Column({ nullable: true, default: 'BDT' })
+  currency: string;
+
   @Column({ type: 'text', nullable: true })
   comments: string;
 
