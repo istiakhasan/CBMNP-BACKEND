@@ -233,6 +233,7 @@ export class InventoryService {
         { organizationId, end, ...(warehouseId ? { warehouseId } : {}) },
       )
       .where('product.organizationId = :organizationId', { organizationId })
+      .andWhere('product.active IS NOT FALSE')
       .leftJoin('product.category', 'category')
       .select('product.id', 'productId')
       .addSelect('product.name', 'productName')
